@@ -6,6 +6,15 @@ pub struct PollContract;
 
 #[contractimpl]
 impl PollContract {
+    /// Initialize with an optional reset if we wanted to
+    pub fn reset(env: Env) {
+        env.storage().instance().set(&1u32, &0u32);
+        env.storage().instance().set(&2u32, &0u32);
+        
+        let topics = (symbol_short!("reset"),);
+        env.events().publish(topics, ());
+    }
+
     pub fn vote(env: Env, option: u32) {
         let mut votes: u32 = env.storage().instance().get(&option).unwrap_or(0);
         votes += 1;
