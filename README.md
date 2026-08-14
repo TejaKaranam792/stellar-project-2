@@ -51,6 +51,15 @@ npm install
 npm run dev
 ```
 
+### 4. Frontend Deployment (For live demo)
+You can easily deploy the `frontend` directory to Vercel or Netlify.
+For Vercel:
+```bash
+npm i -g vercel
+cd frontend
+vercel --prod
+```
+
 ## Deliverables for Level 2 Submission
 After testing everything, ensure to include in this README before submission:
 - **Live demo link:** [Insert Vercel/Netlify link]
