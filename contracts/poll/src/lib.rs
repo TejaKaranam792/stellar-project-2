@@ -30,3 +30,5 @@ impl PollContract {
         env.storage().instance().get(&option).unwrap_or(0)
     }
 }
+
+mod test;
