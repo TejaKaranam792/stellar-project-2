@@ -13,7 +13,8 @@
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
     "@creit.tech/stellar-wallets-kit": "^1.1.2",
-    "@stellar/stellar-sdk": "^12.2.0"
+    "@stellar/stellar-sdk": "^12.2.0",
+    "buffer": "^6.0.3"
   },
   "devDependencies": {
     "@types/react": "^19.2.17",
