@@ -1,16 +1,39 @@
-# React + Vite
+# StellarPoll — Frontend
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+React + Vite frontend for the **StellarPoll** decentralized voting dApp on Stellar Testnet.
 
-Currently, two official plugins are available:
+## Stack
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+- **React 19** + **Vite 8**
+- **@creit.tech/stellar-wallets-kit** — multi-wallet connector
+- **@stellar/stellar-sdk** — Soroban RPC + transaction building
+- **vite-plugin-node-polyfills** — Node.js Buffer polyfill for browser
 
-## React Compiler
+## Environment Variables
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+Copy `.env.example` to `.env` and fill in your values:
 
-## Expanding the Oxlint configuration
+```env
+VITE_SOROBAN_RPC_URL=https://soroban-testnet.stellar.org
+VITE_NETWORK_PASSPHRASE="Test SDF Network ; September 2015"
+VITE_CONTRACT_ID=C...YOUR_DEPLOYED_CONTRACT_ID...
+```
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and Oxlint's TypeScript related rules in your project.
+## Commands
+
+```bash
+npm install       # Install dependencies
+npm run dev       # Start local dev server (http://localhost:5173)
+npm run build     # Build production bundle → dist/
+npm run preview   # Preview production build locally
+npm run lint      # Run oxlint
+```
+
+## Deploying to Vercel
+
+```bash
+npm install -g vercel
+vercel --prod
+```
+
+Set the three environment variables above in your Vercel project dashboard.
