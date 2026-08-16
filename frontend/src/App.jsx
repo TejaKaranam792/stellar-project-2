@@ -1,27 +1,69 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import {
     StellarWalletsKit,
     WalletNetwork,
     allowAllModules,
 } from '@creit.tech/stellar-wallets-kit';
-import { SorobanRpc, TransactionBuilder, xdr, Contract, Address, nativeToScVal, scValToNative } from '@stellar/stellar-sdk';
+import {
+    SorobanRpc,
+    TransactionBuilder,
+    Contract,
+    nativeToScVal,
+    BASE_FEE,
+} from '@stellar/stellar-sdk';
 import './App.css';
 
-const RPC_URL = 'https://soroban-testnet.stellar.org';
-const NETWORK_PASSPHRASE = 'Test SDF Network ; September 2015';
+/* ============================================================
+   CONFIGURATION — Update CONTRACT_ID after deploying
+   ============================================================ */
+const RPC_URL            = import.meta.env.VITE_SOROBAN_RPC_URL || 'https://soroban-testnet.stellar.org';
+const NETWORK_PASSPHRASE = import.meta.env.VITE_NETWORK_PASSPHRASE || 'Test SDF Network ; September 2015';
+const CONTRACT_ID        = import.meta.env.VITE_CONTRACT_ID || 'CD______________________________________________________';
 
-// User needs to update this with their deployed contract ID
-const CONTRACT_ID = 'CD______________________________________________________'; // Placeholder
+const IS_CONTRACT_DEPLOYED = !CONTRACT_ID.includes('_');
 
+const OPTIONS = [
+    {
+        id: 1,
+        label: 'Option A',
+        name: '🐱 Cats',
+        description: 'Independent, mysterious, and endlessly graceful.',
+        colorClass: 'option-a',
+    },
+    {
+        id: 2,
+        label: 'Option B',
+        name: '🐶 Dogs',
+        description: 'Loyal, playful, and always there for you.',
+        colorClass: 'option-b',
+    },
+];
+
+/* ============================================================
+   HELPERS
+   ============================================================ */
+function shortenAddress(addr) {
+    return `${addr.slice(0, 6)}...${addr.slice(-4)}`;
+}
+
+function calcPct(val, total) {
+    if (total === 0) return 0;
+    return Math.round((val / total) * 100);
+}
+
+/* ============================================================
+   MAIN COMPONENT
+   ============================================================ */
 function App() {
-    const [kit, setKit] = useState(null);
-    const [address, setAddress] = useState('');
-    const [error, setError] = useState('');
-    const [status, setStatus] = useState(''); 
-    const [txHash, setTxHash] = useState('');
-    const [votes, setVotes] = useState({ 1: 0, 2: 0 }); 
+    const [kit,          setKit]          = useState(null);
+    const [address,      setAddress]      = useState('');
+    const [error,        setError]        = useState('');
+    const [txStatus,     setTxStatus]     = useState(''); // '' | 'pending' | 'success' | 'fail'
+    const [txHash,       setTxHash]       = useState('');
+    const [votes,        setVotes]        = useState({ 1: 0, 2: 0 });
     const [loadingVotes, setLoadingVotes] = useState(false);
 
+    /* ---- Init wallet kit ---- */
     useEffect(() => {
         const swk = new StellarWalletsKit({
             network: WalletNetwork.TESTNET,
@@ -29,13 +71,55 @@ function App() {
             modules: allowAllModules(),
         });
         setKit(swk);
-        // We can't fetch on init if the contract_id is empty, but user will fill it.
     }, []);
 
+    /* ---- Fetch live vote counts from chain ---- */
+    const fetchVotes = useCallback(async () => {
+        if (!IS_CONTRACT_DEPLOYED) return;
+        setLoadingVotes(true);
+        try {
+            const server   = new SorobanRpc.Server(RPC_URL);
+            const contract = new Contract(CONTRACT_ID);
+
+            const fetchOption = async (optionId) => {
+                const tx = new TransactionBuilder(
+                    // Use a "dummy" source for simulation — any valid public key works
+                    await server.getAccount('GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN').catch(() => ({
+                        accountId: () => 'GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN',
+                        sequenceNumber: () => '0',
+                        incrementSequenceNumber: () => {},
+                    })),
+                    { fee: BASE_FEE, networkPassphrase: NETWORK_PASSPHRASE }
+                )
+                    .addOperation(contract.call('get_votes', nativeToScVal(optionId, { type: 'u32' })))
+                    .setTimeout(30)
+                    .build();
+
+                const sim = await server.simulateTransaction(tx);
+                if (sim.result?.retval) {
+                    const val = Number(sim.result.retval.u32());
+                    return val;
+                }
+                return 0;
+            };
+
+            const [v1, v2] = await Promise.all([fetchOption(1), fetchOption(2)]);
+            setVotes({ 1: v1, 2: v2 });
+        } catch {
+            // Silently ignore — vote counts will stay at local state
+        } finally {
+            setLoadingVotes(false);
+        }
+    }, []);
+
+    /* Fetch on mount if contract is deployed */
+    useEffect(() => {
+        if (IS_CONTRACT_DEPLOYED) fetchVotes();
+    }, [fetchVotes]);
+
+    /* ---- Connect wallet ---- */
     const handleConnect = async () => {
-        setError('');
-        setStatus('');
-        setTxHash('');
+        clearStatus();
         try {
             await kit.openModal({
                 onWalletSelected: async (option) => {
@@ -53,151 +137,281 @@ function App() {
         }
     };
 
-    const handleError = (e) => {
-        const msg = e?.message?.toLowerCase() || e?.toString().toLowerCase();
-        
-        if (msg.includes('not found') || msg.includes('not installed')) {
-            setError('Wallet not found. Please install Freighter or your chosen wallet.');
-        } else if (msg.includes('reject')) {
-            setError('User rejected the request.');
-        } else if (msg.includes('insufficient') || msg.includes('balance')) {
-            setError('Insufficient balance to complete the transaction.');
-        } else {
-            setError('An error occurred: ' + (e?.message || 'Unknown error'));
-        }
-        setStatus('fail');
+    /* ---- Disconnect ---- */
+    const handleDisconnect = () => {
+        setAddress('');
+        clearStatus();
     };
 
-    const handleVote = async (option) => {
-        if (!address) {
-            setError('Please connect your wallet first.');
-            return;
+    /* ---- Error classifier ---- */
+    const handleError = (e) => {
+        const msg = (e?.message || e?.toString() || '').toLowerCase();
+
+        if (msg.includes('not found') || msg.includes('not installed') || msg.includes('undefined')) {
+            setError('🔌 Wallet not found. Please install Freighter or another supported wallet.');
+        } else if (msg.includes('reject') || msg.includes('denied') || msg.includes('cancel')) {
+            setError('🚫 Request rejected. You cancelled the wallet prompt.');
+        } else if (msg.includes('insufficient') || msg.includes('balance') || msg.includes('xlm')) {
+            setError('💸 Insufficient XLM balance. Fund your testnet account at friendbot.stellar.org.');
+        } else {
+            setError(`⚠️ Error: ${e?.message || 'Unknown error occurred.'}`);
         }
-        if (CONTRACT_ID.includes('_')) {
-            setError('Please deploy the contract and update the CONTRACT_ID in the code.');
-            return;
-        }
-        
+        setTxStatus('fail');
+    };
+
+    const clearStatus = () => {
         setError('');
-        setStatus('pending');
+        setTxStatus('');
         setTxHash('');
+    };
+
+    /* ---- Cast vote ---- */
+    const handleVote = async (optionId) => {
+        if (!address) {
+            setError('🔑 Connect your wallet first to vote.');
+            return;
+        }
+        if (!IS_CONTRACT_DEPLOYED) {
+            setError('📦 Contract not deployed. Update CONTRACT_ID in .env with the deployed contract address.');
+            return;
+        }
+
+        clearStatus();
+        setTxStatus('pending');
 
         try {
-            const server = new SorobanRpc.Server(RPC_URL);
-            
-            // 1. Get the account's details (Sequence number)
+            const server  = new SorobanRpc.Server(RPC_URL);
             const account = await server.getAccount(address);
-            
-            // 2. Build the transaction invoking the vote function
             const contract = new Contract(CONTRACT_ID);
-            
-            // Native option `u32` is converted to ScVal wrapper
-            const optionScVal = nativeToScVal(option, { type: "u32" });
-            
+
+            // 1. Build transaction
             const tx = new TransactionBuilder(account, {
-                fee: "1000",
+                fee:              BASE_FEE,
                 networkPassphrase: NETWORK_PASSPHRASE,
             })
-            .addOperation(contract.call("vote", optionScVal))
-            .setTimeout(30)
-            .build();
-            
-            // 3. Simulate the transaction to fetch footprint
-            const simulatedTx = await server.simulateTransaction(tx);
-            
-            if (simulatedTx.error) {
-                // Determine if it was an insufficient balance logic error, or other
-                throw new Error(simulatedTx.error);
-            }
-            if (!simulatedTx.transactionData) {
-                throw new Error("Simulation failed. Check contract logic & balances.");
-            }
-            
-            // Assemble footprints
-            tx.setTransactionData(simulatedTx.transactionData.build());
-            tx.addResourceFee(simulatedTx.minResourceFee);
+                .addOperation(contract.call('vote', nativeToScVal(optionId, { type: 'u32' })))
+                .setTimeout(30)
+                .build();
 
-            // 4. Sign transaction via the user's wallet using the StellarWalletsKit
-            const signedXdr = await kit.signTransaction(tx.toXDR(), { network: NETWORK_PASSPHRASE });
-            
-            // 5. Submit transaction to Soroban RPC
-            const sendResponse = await server.sendTransaction(TransactionBuilder.fromXDR(signedXdr.signedTxXdr, NETWORK_PASSPHRASE));
-            
-            if (sendResponse.errorResultXdr) {
-                throw new Error(sendResponse.errorResultXdr);
+            // 2. Simulate to get footprint + resource fee
+            const simResult = await server.simulateTransaction(tx);
+
+            if (SorobanRpc.Api.isSimulationError(simResult)) {
+                throw new Error(simResult.error);
             }
 
-            // 6. Wait for the transaction status
-            setStatus('pending'); // Transferred to mempool, wait for inclusion
+            // 3. Assemble (inject footprint + resource fee automatically)
+            const assembled = SorobanRpc.assembleTransaction(tx, simResult).build();
+
+            // 4. Sign via wallet
+            const { signedTxXdr } = await kit.signTransaction(assembled.toXDR(), {
+                network: NETWORK_PASSPHRASE,
+            });
+
+            // 5. Submit
+            const sendResponse = await server.sendTransaction(
+                TransactionBuilder.fromXDR(signedTxXdr, NETWORK_PASSPHRASE)
+            );
+
+            if (sendResponse.status === 'ERROR') {
+                throw new Error(sendResponse.errorResultXdr || 'Transaction submission failed.');
+            }
+
             setTxHash(sendResponse.hash);
-            
-            let statusRes;
-            while(true) {
-                statusRes = await server.getTransaction(sendResponse.hash);
-                if (statusRes.status !== 'PENDING') {
-                    break; 
-                }
-                await new Promise(resolve => setTimeout(resolve, 2000));
-            }
-            
-            if (statusRes.status === 'SUCCESS') {
-                setStatus('success');
-                setVotes(v => ({...v, [option]: v[option] + 1})); // Optimistic update
-            } else {
-                setStatus('fail');
-                setError('Transaction failed upon execution: ' + statusRes.status);
+
+            // 6. Poll for confirmation
+            let confirmation;
+            for (let i = 0; i < 15; i++) {
+                await new Promise((r) => setTimeout(r, 2000));
+                confirmation = await server.getTransaction(sendResponse.hash);
+                if (confirmation.status !== 'NOT_FOUND') break;
             }
 
+            if (confirmation?.status === 'SUCCESS') {
+                setTxStatus('success');
+                // Optimistic update + re-fetch from chain
+                setVotes((v) => ({ ...v, [optionId]: v[optionId] + 1 }));
+                setTimeout(fetchVotes, 3000); // Re-fetch after a short delay
+            } else {
+                throw new Error(`Transaction status: ${confirmation?.status || 'UNKNOWN'}`);
+            }
         } catch (e) {
             handleError(e);
         }
     };
 
-    return (
-        <div className="container">
-            <h1>Live Poll - Stellar dApp</h1>
-            
-            {!address ? (
-                <button onClick={handleConnect} className="connect-btn">Connect Wallet</button>
-            ) : (
-                <div className="wallet-info">
-                    <p>Connected: {address.slice(0, 5)}...{address.slice(-4)}</p>
-                    <button onClick={() => setAddress('')} className="disconnect-btn">Disconnect</button>
-                </div>
-            )}
+    /* ---- Derived ---- */
+    const totalVotes = votes[1] + votes[2];
+    const isVoting   = txStatus === 'pending';
 
-            {error && <div className="error-box">{error}</div>}
-            
-            {status && (
-                <div className={`status-box ${status}`}>
-                    <p>Transaction Status: {status.toUpperCase()}</p>
-                    {txHash && (
-                        <a href={`https://stellar.expert/explorer/testnet/tx/${txHash}`} target="_blank" rel="noreferrer">
-                            View Transaction on Explorer
-                        </a>
+    /* ============================================================
+       RENDER
+       ============================================================ */
+    return (
+        <div className="app-wrapper">
+            {/* ---- HEADER ---- */}
+            <div className="app-header">
+                <div className="app-logo">
+                    <div className="logo-badge">⭐</div>
+                    <span className="logo-text">StellarPoll</span>
+                </div>
+                <h1>Live On-Chain Voting</h1>
+                <p>Cast your vote on a Soroban smart contract, verifiable on the Stellar blockchain.</p>
+                <div className="testnet-badge">Stellar Testnet</div>
+            </div>
+
+            {/* ---- MAIN CARD ---- */}
+            <div className="card">
+                {/* Wallet bar */}
+                <div className="wallet-section">
+                    <div className="wallet-status">
+                        <div className={`wallet-dot ${address ? 'connected' : ''}`} />
+                        <span className="wallet-label">
+                            {address ? 'Wallet Connected' : 'No wallet connected'}
+                        </span>
+                        {address && (
+                            <span className="wallet-address">{shortenAddress(address)}</span>
+                        )}
+                    </div>
+                    {!address ? (
+                        <button id="btn-connect" className="btn-connect" onClick={handleConnect}>
+                            Connect Wallet
+                        </button>
+                    ) : (
+                        <button id="btn-disconnect" className="btn-disconnect" onClick={handleDisconnect}>
+                            Disconnect
+                        </button>
                     )}
                 </div>
-            )}
 
-            <div className="poll-container">
-                <div className="poll-option">
-                    <h2>Option A (Cats)</h2>
-                    <p>Votes casted (simulate): {votes[1]}</p>
-                    <button className="vote-btn" onClick={() => handleVote(1)} disabled={status === 'pending'}>Vote Option A</button>
-                </div>
-                
-                <div className="poll-option">
-                    <h2>Option B (Dogs)</h2>
-                    <p>Votes casted (simulate): {votes[2]}</p>
-                    <button className="vote-btn" onClick={() => handleVote(2)} disabled={status === 'pending'}>Vote Option B</button>
+                {/* Alerts */}
+                <div className="card-body" style={{ paddingTop: 24 }}>
+                    {error && (
+                        <div className="alert alert-error" role="alert">
+                            <span className="alert-icon">⚠</span>
+                            <span>{error}</span>
+                        </div>
+                    )}
+
+                    {txStatus === 'pending' && (
+                        <div className="alert alert-pending" role="status">
+                            <span className="spinner" />
+                            <span>Transaction pending — waiting for on-chain confirmation…</span>
+                        </div>
+                    )}
+
+                    {txStatus === 'success' && (
+                        <div className="alert alert-success" role="status">
+                            <span className="alert-icon">✓</span>
+                            <div>
+                                <div>Vote recorded on-chain successfully!</div>
+                                {txHash && (
+                                    <a
+                                        href={`https://stellar.expert/explorer/testnet/tx/${txHash}`}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                    >
+                                        View on Stellar Explorer ↗
+                                    </a>
+                                )}
+                            </div>
+                        </div>
+                    )}
+
+                    {/* Poll */}
+                    <div className="poll-header">
+                        <div>
+                            <h2 className="poll-title">🗳 Which do you prefer?</h2>
+                            <p className="poll-subtitle">
+                                {IS_CONTRACT_DEPLOYED
+                                    ? `${totalVotes} vote${totalVotes !== 1 ? 's' : ''} recorded on-chain`
+                                    : 'Deploy the contract to enable voting'}
+                            </p>
+                        </div>
+                        <button
+                            id="btn-refresh"
+                            className="btn-refresh"
+                            onClick={fetchVotes}
+                            disabled={loadingVotes || !IS_CONTRACT_DEPLOYED}
+                            title="Refresh vote counts"
+                        >
+                            {loadingVotes ? <span className="spinner" style={{ width: 12, height: 12 }} /> : '↻'}
+                            Refresh
+                        </button>
+                    </div>
+
+                    <div className="poll-grid">
+                        {OPTIONS.map((opt) => {
+                            const pct = calcPct(votes[opt.id], totalVotes);
+                            return (
+                                <div key={opt.id} className={`poll-option ${opt.colorClass}`}>
+                                    <div className="option-emoji">{opt.name.split(' ')[0]}</div>
+                                    <h3 className="option-label">{opt.name.slice(2)}</h3>
+                                    <p className="option-description">{opt.description}</p>
+
+                                    <div className="vote-stats">
+                                        <span className="vote-count">{votes[opt.id]}</span>
+                                        <span className="vote-pct">{pct}%</span>
+                                    </div>
+                                    <div className="progress-track">
+                                        <div
+                                            className={`progress-bar ${opt.colorClass}`}
+                                            style={{ width: `${pct}%` }}
+                                        />
+                                    </div>
+
+                                    <button
+                                        id={`btn-vote-${opt.id}`}
+                                        className={`btn-vote ${opt.colorClass}`}
+                                        onClick={() => handleVote(opt.id)}
+                                        disabled={isVoting || !IS_CONTRACT_DEPLOYED}
+                                    >
+                                        {isVoting ? (
+                                            <><span className="spinner" />Voting…</>
+                                        ) : (
+                                            `Vote ${opt.label}`
+                                        )}
+                                    </button>
+                                </div>
+                            );
+                        })}
+                    </div>
+
+                    {/* Contract info */}
+                    <div className="contract-info" style={{ marginTop: 28 }}>
+                        <span className="contract-info-label">Contract</span>
+                        <span className={`contract-info-value ${IS_CONTRACT_DEPLOYED ? '' : 'placeholder'}`}>
+                            {IS_CONTRACT_DEPLOYED ? CONTRACT_ID : 'Not deployed — see setup instructions'}
+                        </span>
+                    </div>
+
+                    {/* Dev note — only show if contract not deployed */}
+                    {!IS_CONTRACT_DEPLOYED && (
+                        <div className="dev-note">
+                            <h4>⚙ Developer Setup</h4>
+                            <ol>
+                                <li>
+                                    Build & deploy the contract in <code>contracts/poll</code> to Testnet using Stellar CLI.
+                                </li>
+                                <li>
+                                    Copy the resulting contract address and set it as <code>VITE_CONTRACT_ID</code> in{' '}
+                                    <code>frontend/.env</code>.
+                                </li>
+                                <li>Restart the dev server — voting will be live!</li>
+                            </ol>
+                        </div>
+                    )}
                 </div>
             </div>
-            
-            <div className="instructions">
-                <h3>Developer Instructions to Deploy & Test:</h3>
-                <p>1. Deploy the smart contract in <code>contracts/poll</code> to Testnet.</p>
-                <p>2. Copy your contract ID and paste it in <code>App.jsx</code> (CONTRACT_ID variable).</p>
-                <p>3. Vote from the frontend!</p>
+
+            {/* FOOTER */}
+            <div className="app-footer">
+                Built on{' '}
+                <a href="https://stellar.org" target="_blank" rel="noreferrer">Stellar</a>
+                {' '}with Soroban smart contracts ·{' '}
+                <a href="https://stellar.expert/explorer/testnet" target="_blank" rel="noreferrer">
+                    Testnet Explorer
+                </a>
             </div>
         </div>
     );
